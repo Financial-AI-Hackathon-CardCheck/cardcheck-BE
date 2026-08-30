@@ -1,0 +1,97 @@
+### 회원가입 성공
+POST http://localhost:8090/auth/register
+Content-Type: application/json
+
+{
+  "email": "test@example.com",
+  "password": "password123",
+  "name": "홍길동"
+}
+
+### 회원가입 실패 - 이메일 중복 (위 요청을 먼저 성공시킨 후 다시 실행)
+POST http://localhost:8090/auth/register
+Content-Type: application/json
+
+{
+  "email": "test@example.com",
+  "password": "password456",
+  "name": "김철수"
+}
+
+### 회원가입 실패 - 유효성 검증 (이메일 형식 오류, 비밀번호 길이 부족)
+POST http://localhost:8090/auth/register
+Content-Type: application/json
+
+{
+  "email": "not-an-email",
+  "password": "123",
+  "name": ""
+}
+
+### 로그인 성공 - 응답의 accessToken/refreshToken을 아래 요청들에서 재사용한다
+# @name login
+POST http://localhost:8090/auth/login
+Content-Type: application/json
+
+{
+  "email": "test@example.com",
+  "password": "password123"
+}
+
+### 로그인 실패 - 비밀번호 틀림 (401)
+POST http://localhost:8090/auth/login
+Content-Type: application/json
+
+{
+  "email": "test@example.com",
+  "password": "wrong-password"
+}
+
+### 로그인 실패 - 존재하지 않는 이메일 (401, 동일한 메시지로 응답)
+POST http://localhost:8090/auth/login
+Content-Type: application/json
+
+{
+  "email": "no-such-user@example.com",
+  "password": "password123"
+}
+
+### 토큰 재발급 - 위 로그인 응답의 refreshToken 사용 (성공 시 accessToken/refreshToken 모두 재발급됨)
+# @name refresh
+POST http://localhost:8090/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{login.response.body.data.refreshToken}}"
+}
+
+### 토큰 재발급 실패 - 이미 사용된(회전된) refreshToken 재사용 시도 (401)
+POST http://localhost:8090/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{login.response.body.data.refreshToken}}"
+}
+
+### 토큰 재발급 실패 - 잘못된 형식의 토큰 (401)
+POST http://localhost:8090/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "invalid.token.value"
+}
+
+### 인증 필요 API 호출 - Access Token 없이 로그아웃 시도 (401)
+POST http://localhost:8090/auth/logout
+
+### 로그아웃 성공 - refresh 응답의 accessToken을 Authorization 헤더로 전달
+POST http://localhost:8090/auth/logout
+Authorization: Bearer {{refresh.response.body.data.accessToken}}
+
+### 로그아웃 이후 같은 refreshToken으로 재발급 시도 (DB에서 삭제되었으므로 401)
+POST http://localhost:8090/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refresh.response.body.data.refreshToken}}"
+}
