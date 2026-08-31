@@ -1,0 +1,162 @@
+package com.cardcheck.cardcheck.card.service;
+
+import com.cardcheck.cardcheck.card.client.CodefApiClient;
+import com.cardcheck.cardcheck.card.client.CodefRsaUtil;
+import com.cardcheck.cardcheck.card.client.dto.CodefAccountCreateRequest;
+import com.cardcheck.cardcheck.card.client.dto.CodefAccountCreateResponse;
+import com.cardcheck.cardcheck.card.client.dto.CodefApprovalListRequest;
+import com.cardcheck.cardcheck.card.client.dto.CodefApprovalListResponse;
+import com.cardcheck.cardcheck.card.client.dto.CodefCardItem;
+import com.cardcheck.cardcheck.card.client.dto.CodefCardListRequest;
+import com.cardcheck.cardcheck.card.client.dto.CodefCardListResponse;
+import com.cardcheck.cardcheck.card.client.dto.CodefResult;
+import com.cardcheck.cardcheck.card.client.dto.CodefTransactionItem;
+import com.cardcheck.cardcheck.card.dto.CardResponse;
+import com.cardcheck.cardcheck.card.dto.ConnectCardRequest;
+import com.cardcheck.cardcheck.card.dto.ConnectCardResponse;
+import com.cardcheck.cardcheck.card.dto.SyncResultResponse;
+import com.cardcheck.cardcheck.card.entity.Card;
+import com.cardcheck.cardcheck.card.entity.Transaction;
+import com.cardcheck.cardcheck.card.exception.CardNotFoundException;
+import com.cardcheck.cardcheck.card.exception.CodefApiException;
+import com.cardcheck.cardcheck.card.repository.CardRepository;
+import com.cardcheck.cardcheck.card.repository.TransactionRepository;
+import com.cardcheck.cardcheck.config.CodefProperties;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+
+@Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true)
+public class CardService {
+
+    private static final String ACCOUNT_CREATE_PATH = "/v1/account/create";
+    private static final String CARD_LIST_PATH = "/v1/kr/card/p/account/card-list";
+    private static final String APPROVAL_LIST_PATH = "/v1/kr/card/p/account/approval-list";
+    private static final String LOGIN_TYPE_ID_PASSWORD = "1";
+    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    private final CardRepository cardRepository;
+    private final TransactionRepository transactionRepository;
+    private final CodefApiClient codefApiClient;
+    private final CodefProperties codefProperties;
+
+    /**
+     * CODEF 계정 등록(커넥티드아이디 발급) 후, 즉시 보유카드를 조회해서 Card로 저장한다.
+     */
+    @Transactional
+    public ConnectCardResponse connect(Long userId, ConnectCardRequest request) {
+        String encryptedPassword = CodefRsaUtil.encrypt(request.password(), codefProperties.publicKey());
+
+        CodefAccountCreateRequest accountRequest = new CodefAccountCreateRequest(
+                request.organization(), LOGIN_TYPE_ID_PASSWORD, request.loginId(), encryptedPassword, List.of());
+        CodefAccountCreateResponse accountResponse =
+                codefApiClient.post(ACCOUNT_CREATE_PATH, accountRequest, CodefAccountCreateResponse.class);
+        assertSuccess(accountResponse.result());
+
+        String connectedId = accountResponse.data().connectedId();
+
+        CodefCardListRequest cardListRequest = new CodefCardListRequest(request.organization(), connectedId);
+        CodefCardListResponse cardListResponse =
+                codefApiClient.post(CARD_LIST_PATH, cardListRequest, CodefCardListResponse.class);
+        assertSuccess(cardListResponse.result());
+
+        List<Card> savedCards = cardListResponse.data().stream()
+                .map(item -> saveCard(userId, connectedId, request.organization(), item))
+                .toList();
+
+        return new ConnectCardResponse(connectedId, savedCards.stream().map(CardResponse::from).toList());
+    }
+
+    public List<CardResponse> getCards(Long userId) {
+        return cardRepository.findAllByUserId(userId).stream()
+                .map(CardResponse::from)
+                .toList();
+    }
+
+    /**
+     * 최근 3개월치 승인내역을 조회해서 아직 저장되지 않은 거래만 추가 저장한다 (approvalNo 기준 중복 방지).
+     */
+    @Transactional
+    public SyncResultResponse sync(Long userId, Long cardId) {
+        Card card = cardRepository.findByIdAndUserId(cardId, userId)
+                .orElseThrow(CardNotFoundException::new);
+
+        LocalDate end = LocalDate.now();
+        LocalDate start = end.minusMonths(3);
+
+        CodefApprovalListRequest request = new CodefApprovalListRequest(
+                card.getOrganization(),
+                card.getConnectedId(),
+                start.format(DATE_FORMATTER),
+                end.format(DATE_FORMATTER),
+                "0");
+
+        CodefApprovalListResponse response =
+                codefApiClient.post(APPROVAL_LIST_PATH, request, CodefApprovalListResponse.class);
+        assertSuccess(response.result());
+
+        List<CodefTransactionItem> items = response.data();
+        int syncedCount = 0;
+        for (CodefTransactionItem item : items) {
+            if (transactionRepository.existsByCardAndApprovalNo(card, item.approvalNo())) {
+                continue;
+            }
+            transactionRepository.save(Transaction.builder()
+                    .card(card)
+                    .approvalNo(item.approvalNo())
+                    .merchantName(item.merchantName())
+                    .amount(parseAmount(item.usedAmount()))
+                    .approvedAt(parseApprovedAt(item.usedDate(), item.usedTime()))
+                    .build());
+            syncedCount++;
+        }
+
+        return new SyncResultResponse(syncedCount, items.size());
+    }
+
+    private Card saveCard(Long userId, String connectedId, String organization, CodefCardItem item) {
+        return cardRepository.save(Card.builder()
+                .userId(userId)
+                .connectedId(connectedId)
+                .organization(organization)
+                .cardName(item.cardName())
+                .cardNo(item.cardNo())
+                .cardMemberName(item.cardMemberName())
+                .build());
+    }
+
+    private void assertSuccess(CodefResult result) {
+        if (!result.isSuccess()) {
+            throw new CodefApiException(result.message());
+        }
+    }
+
+    private BigDecimal parseAmount(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            return new BigDecimal(raw.replace(",", ""));
+        } catch (NumberFormatException e) {
+            return BigDecimal.ZERO;
+        }
+    }
+
+    private LocalDateTime parseApprovedAt(String date, String time) {
+        String normalizedTime = (time == null || time.isBlank()) ? "000000" : time;
+        try {
+            return LocalDateTime.parse(date + normalizedTime, DATE_TIME_FORMATTER);
+        } catch (Exception e) {
+            return LocalDateTime.now();
+        }
+    }
+}

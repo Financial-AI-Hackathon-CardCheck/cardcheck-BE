@@ -21,3 +21,10 @@ jwt:
   secret: ${JWT_SECRET}
   access-token-expiration: ${JWT_ACCESS_TOKEN_EXPIRATION:1800000}     # 30분 (ms)
   refresh-token-expiration: ${JWT_REFRESH_TOKEN_EXPIRATION:1209600000} # 14일 (ms)
+
+codef:
+  public-key: ${CODEF_PUBLIC_KEY}
+  client-id: ${CODEF_CLIENT_ID}
+  client-secret: ${CODEF_CLIENT_SECRET}
+  host: ${CODEF_HOST:https://development.codef.io}
+  oauth-host: ${CODEF_OAUTH_HOST:https://oauth.codef.io}
