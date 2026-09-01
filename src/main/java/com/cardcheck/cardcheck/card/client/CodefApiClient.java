@@ -1,5 +1,6 @@
 package com.cardcheck.cardcheck.card.client;
 
+import com.cardcheck.cardcheck.card.client.dto.CodefResult;
 import com.cardcheck.cardcheck.card.exception.CodefApiException;
 import com.cardcheck.cardcheck.config.CodefProperties;
 import lombok.RequiredArgsConstructor;
@@ -9,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
@@ -47,6 +49,25 @@ public class CodefApiClient {
         }
 
         String decoded = decodeIfUrlEncoded(rawBody);
+
+        // CODEF는 실패 응답일 때 data가 정상 응답과 다른 모양(배열 대신 {} 등)으로 내려오는 경우가 있어서,
+        // result만 먼저 확인해서 실패면 data를 파싱하기 전에 예외를 던진다.
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(decoded);
+        } catch (Exception e) {
+            log.error("CODEF 응답 파싱 실패: {}", decoded, e);
+            throw new CodefApiException("카드사 응답을 해석할 수 없습니다.");
+        }
+
+        JsonNode resultNode = root.get("result");
+        if (resultNode != null) {
+            CodefResult result = objectMapper.convertValue(resultNode, CodefResult.class);
+            if (!result.isSuccess()) {
+                throw new CodefApiException(result.message());
+            }
+        }
+
         try {
             return objectMapper.readValue(decoded, responseType);
         } catch (Exception e) {

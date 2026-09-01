@@ -4,12 +4,12 @@ import com.cardcheck.cardcheck.card.client.CodefApiClient;
 import com.cardcheck.cardcheck.card.client.CodefRsaUtil;
 import com.cardcheck.cardcheck.card.client.dto.CodefAccountCreateRequest;
 import com.cardcheck.cardcheck.card.client.dto.CodefAccountCreateResponse;
+import com.cardcheck.cardcheck.card.client.dto.CodefAccountItem;
 import com.cardcheck.cardcheck.card.client.dto.CodefApprovalListRequest;
 import com.cardcheck.cardcheck.card.client.dto.CodefApprovalListResponse;
 import com.cardcheck.cardcheck.card.client.dto.CodefCardItem;
 import com.cardcheck.cardcheck.card.client.dto.CodefCardListRequest;
 import com.cardcheck.cardcheck.card.client.dto.CodefCardListResponse;
-import com.cardcheck.cardcheck.card.client.dto.CodefResult;
 import com.cardcheck.cardcheck.card.client.dto.CodefTransactionItem;
 import com.cardcheck.cardcheck.card.dto.CardResponse;
 import com.cardcheck.cardcheck.card.dto.ConnectCardRequest;
@@ -41,6 +41,7 @@ public class CardService {
     private static final String CARD_LIST_PATH = "/v1/kr/card/p/account/card-list";
     private static final String APPROVAL_LIST_PATH = "/v1/kr/card/p/account/approval-list";
     private static final String LOGIN_TYPE_ID_PASSWORD = "1";
+    private static final String INQUIRY_TYPE_BY_CARD = "0";
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
@@ -56,18 +57,20 @@ public class CardService {
     public ConnectCardResponse connect(Long userId, ConnectCardRequest request) {
         String encryptedPassword = CodefRsaUtil.encrypt(request.password(), codefProperties.publicKey());
 
-        CodefAccountCreateRequest accountRequest = new CodefAccountCreateRequest(
-                request.organization(), LOGIN_TYPE_ID_PASSWORD, request.loginId(), encryptedPassword, List.of());
+        CodefAccountItem accountItem = CodefAccountItem.ofPersonalCard(
+                request.organization(), LOGIN_TYPE_ID_PASSWORD, request.loginId(), encryptedPassword);
+        CodefAccountCreateRequest accountRequest = CodefAccountCreateRequest.of(accountItem);
         CodefAccountCreateResponse accountResponse =
                 codefApiClient.post(ACCOUNT_CREATE_PATH, accountRequest, CodefAccountCreateResponse.class);
-        assertSuccess(accountResponse.result());
 
-        String connectedId = accountResponse.data().connectedId();
+        String connectedId = accountResponse.data() != null ? accountResponse.data().connectedId() : null;
+        if (connectedId == null || connectedId.isBlank()) {
+            throw new CodefApiException("계정 등록 응답에 connectedId가 없습니다.");
+        }
 
         CodefCardListRequest cardListRequest = new CodefCardListRequest(request.organization(), connectedId);
         CodefCardListResponse cardListResponse =
                 codefApiClient.post(CARD_LIST_PATH, cardListRequest, CodefCardListResponse.class);
-        assertSuccess(cardListResponse.result());
 
         List<Card> savedCards = cardListResponse.data().stream()
                 .map(item -> saveCard(userId, connectedId, request.organization(), item))
@@ -96,13 +99,14 @@ public class CardService {
         CodefApprovalListRequest request = new CodefApprovalListRequest(
                 card.getOrganization(),
                 card.getConnectedId(),
+                card.getCardNo(),
                 start.format(DATE_FORMATTER),
                 end.format(DATE_FORMATTER),
-                "0");
+                "0",
+                INQUIRY_TYPE_BY_CARD);
 
         CodefApprovalListResponse response =
                 codefApiClient.post(APPROVAL_LIST_PATH, request, CodefApprovalListResponse.class);
-        assertSuccess(response.result());
 
         List<CodefTransactionItem> items = response.data();
         int syncedCount = 0;
@@ -132,12 +136,6 @@ public class CardService {
                 .cardNo(item.cardNo())
                 .cardMemberName(item.cardMemberName())
                 .build());
-    }
-
-    private void assertSuccess(CodefResult result) {
-        if (!result.isSuccess()) {
-            throw new CodefApiException(result.message());
-        }
     }
 
     private BigDecimal parseAmount(String raw) {
