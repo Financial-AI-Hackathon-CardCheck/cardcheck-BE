@@ -47,6 +47,14 @@ public class Transaction {
     @Column(nullable = false, length = 100)
     private String merchantName;
 
+    /** CODEF의 resMemberStoreType 원본 값. MerchantCategoryMapper 분류에 쓰이는 원시값이라 그대로 보존한다. */
+    @Column(length = 100)
+    private String merchantType;
+
+    /** MerchantCategoryMapper로 분류한 우리 서비스 카테고리 (예: "카페", "대중교통"). 기존 데이터는 재분류 전까지 null. */
+    @Column(length = 30)
+    private String category;
+
     @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal amount;
 
@@ -58,11 +66,19 @@ public class Transaction {
     private LocalDateTime createdAt;
 
     @Builder
-    public Transaction(Card card, String approvalNo, String merchantName, BigDecimal amount, LocalDateTime approvedAt) {
+    public Transaction(Card card, String approvalNo, String merchantName, String merchantType, String category,
+                        BigDecimal amount, LocalDateTime approvedAt) {
         this.card = card;
         this.approvalNo = approvalNo;
         this.merchantName = merchantName;
+        this.merchantType = merchantType;
+        this.category = category;
         this.amount = amount;
         this.approvedAt = approvedAt;
+    }
+
+    /** 관리자 재분류 API에서 기존 데이터의 category를 갱신할 때 사용한다. */
+    public void updateCategory(String category) {
+        this.category = category;
     }
 }

@@ -4,6 +4,7 @@ import com.cardcheck.cardcheck.card.dto.CardResponse;
 import com.cardcheck.cardcheck.card.dto.ConnectCardRequest;
 import com.cardcheck.cardcheck.card.dto.ConnectCardResponse;
 import com.cardcheck.cardcheck.card.dto.SyncResultResponse;
+import com.cardcheck.cardcheck.card.dto.TransactionResponse;
 import com.cardcheck.cardcheck.card.service.CardService;
 import com.cardcheck.cardcheck.common.response.ApiResponse;
 import jakarta.validation.Valid;
@@ -43,5 +44,11 @@ public class CardController {
                                                  @PathVariable Long cardId) {
         SyncResultResponse response = cardService.sync(userId, cardId);
         return ApiResponse.success(response, "거래내역 동기화가 완료되었습니다.");
+    }
+
+    @GetMapping("/{cardId}/transactions")
+    public ApiResponse<List<TransactionResponse>> getTransactions(@AuthenticationPrincipal Long userId,
+                                                                    @PathVariable Long cardId) {
+        return ApiResponse.success(cardService.getTransactions(userId, cardId));
     }
 }

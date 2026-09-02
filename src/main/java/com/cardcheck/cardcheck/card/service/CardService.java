@@ -15,12 +15,14 @@ import com.cardcheck.cardcheck.card.dto.CardResponse;
 import com.cardcheck.cardcheck.card.dto.ConnectCardRequest;
 import com.cardcheck.cardcheck.card.dto.ConnectCardResponse;
 import com.cardcheck.cardcheck.card.dto.SyncResultResponse;
+import com.cardcheck.cardcheck.card.dto.TransactionResponse;
 import com.cardcheck.cardcheck.card.entity.Card;
 import com.cardcheck.cardcheck.card.entity.Transaction;
 import com.cardcheck.cardcheck.card.exception.CardNotFoundException;
 import com.cardcheck.cardcheck.card.exception.CodefApiException;
 import com.cardcheck.cardcheck.card.repository.CardRepository;
 import com.cardcheck.cardcheck.card.repository.TransactionRepository;
+import com.cardcheck.cardcheck.benefit.category.MerchantCategoryMapper;
 import com.cardcheck.cardcheck.config.CodefProperties;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -42,6 +44,7 @@ public class CardService {
     private static final String APPROVAL_LIST_PATH = "/v1/kr/card/p/account/approval-list";
     private static final String LOGIN_TYPE_ID_PASSWORD = "1";
     private static final String INQUIRY_TYPE_BY_CARD = "0";
+    private static final String MEMBER_STORE_INFO_TYPE_INCLUDE = "1";
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
@@ -49,6 +52,7 @@ public class CardService {
     private final TransactionRepository transactionRepository;
     private final CodefApiClient codefApiClient;
     private final CodefProperties codefProperties;
+    private final MerchantCategoryMapper merchantCategoryMapper;
 
     /**
      * CODEF 계정 등록(커넥티드아이디 발급) 후, 즉시 보유카드를 조회해서 Card로 저장한다.
@@ -103,7 +107,8 @@ public class CardService {
                 start.format(DATE_FORMATTER),
                 end.format(DATE_FORMATTER),
                 "0",
-                INQUIRY_TYPE_BY_CARD);
+                INQUIRY_TYPE_BY_CARD,
+                MEMBER_STORE_INFO_TYPE_INCLUDE);
 
         CodefApprovalListResponse response =
                 codefApiClient.post(APPROVAL_LIST_PATH, request, CodefApprovalListResponse.class);
@@ -114,10 +119,13 @@ public class CardService {
             if (transactionRepository.existsByCardAndApprovalNo(card, item.approvalNo())) {
                 continue;
             }
+            String category = merchantCategoryMapper.classify(item.merchantName(), item.merchantType()).getDisplayName();
             transactionRepository.save(Transaction.builder()
                     .card(card)
                     .approvalNo(item.approvalNo())
                     .merchantName(item.merchantName())
+                    .merchantType(item.merchantType())
+                    .category(category)
                     .amount(parseAmount(item.usedAmount()))
                     .approvedAt(parseApprovedAt(item.usedDate(), item.usedTime()))
                     .build());
@@ -125,6 +133,31 @@ public class CardService {
         }
 
         return new SyncResultResponse(syncedCount, items.size());
+    }
+
+    public List<TransactionResponse> getTransactions(Long userId, Long cardId) {
+        Card card = cardRepository.findByIdAndUserId(cardId, userId)
+                .orElseThrow(CardNotFoundException::new);
+
+        return transactionRepository.findAllByCardOrderByApprovedAtDesc(card).stream()
+                .map(TransactionResponse::from)
+                .toList();
+    }
+
+    /**
+     * 이미 저장된 모든 Transaction의 category를 merchantName/merchantType 기준으로 다시 계산해서 채운다.
+     * 사용자 범위가 아닌 전체 데이터 대상 관리자용 배치 작업이다.
+     */
+    @Transactional
+    public List<Transaction> reclassifyAllTransactions() {
+        List<Transaction> transactions = transactionRepository.findAll();
+        for (Transaction transaction : transactions) {
+            String category = merchantCategoryMapper
+                    .classify(transaction.getMerchantName(), transaction.getMerchantType())
+                    .getDisplayName();
+            transaction.updateCategory(category);
+        }
+        return transactions;
     }
 
     private Card saveCard(Long userId, String connectedId, String organization, CodefCardItem item) {

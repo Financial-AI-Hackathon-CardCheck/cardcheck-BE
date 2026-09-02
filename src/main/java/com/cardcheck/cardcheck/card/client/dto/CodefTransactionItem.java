@@ -8,6 +8,8 @@ public record CodefTransactionItem(
         @JsonProperty("resMemberStoreName") String merchantName,
         @JsonProperty("resUsedDate") String usedDate,
         @JsonProperty("resUsedTime") String usedTime,
-        @JsonProperty("resUsedAmount") String usedAmount
+        @JsonProperty("resUsedAmount") String usedAmount,
+        /** memberStoreInfoType=1/3 요청 시에만 내려오는 가맹점 업종 (CODEF가 텍스트/코드 중 어떤 형태로 주는지 미확인, 원본 그대로 저장). */
+        @JsonProperty("resMemberStoreType") String merchantType
 ) {
 }
