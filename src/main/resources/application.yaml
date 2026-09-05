@@ -16,6 +16,10 @@ spring:
     properties:
       hibernate:
         format_sql: true
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 25MB
 
 jwt:
   secret: ${JWT_SECRET}
@@ -28,3 +32,9 @@ codef:
   client-secret: ${CODEF_CLIENT_SECRET}
   host: ${CODEF_HOST:https://development.codef.io}
   oauth-host: ${CODEF_OAUTH_HOST:https://oauth.codef.io}
+
+gemini:
+  api-key: ${GEMINI_API_KEY}
+  model: ${GEMINI_MODEL:gemini-3.6-flash}
+  host: ${GEMINI_HOST:https://generativelanguage.googleapis.com}
+  max-tokens: ${GEMINI_MAX_TOKENS:4096}

@@ -22,7 +22,8 @@ import com.cardcheck.cardcheck.card.exception.CardNotFoundException;
 import com.cardcheck.cardcheck.card.exception.CodefApiException;
 import com.cardcheck.cardcheck.card.repository.CardRepository;
 import com.cardcheck.cardcheck.card.repository.TransactionRepository;
-import com.cardcheck.cardcheck.benefit.category.MerchantCategoryMapper;
+import com.cardcheck.cardcheck.benefit.category.CategoryClassificationService;
+import com.cardcheck.cardcheck.benefit.category.MerchantInfo;
 import com.cardcheck.cardcheck.config.CodefProperties;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -32,6 +33,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -52,7 +54,7 @@ public class CardService {
     private final TransactionRepository transactionRepository;
     private final CodefApiClient codefApiClient;
     private final CodefProperties codefProperties;
-    private final MerchantCategoryMapper merchantCategoryMapper;
+    private final CategoryClassificationService categoryClassificationService;
 
     /**
      * CODEF 계정 등록(커넥티드아이디 발급) 후, 즉시 보유카드를 조회해서 Card로 저장한다.
@@ -114,25 +116,32 @@ public class CardService {
                 codefApiClient.post(APPROVAL_LIST_PATH, request, CodefApprovalListResponse.class);
 
         List<CodefTransactionItem> items = response.data();
-        int syncedCount = 0;
-        for (CodefTransactionItem item : items) {
-            if (transactionRepository.existsByCardAndApprovalNo(card, item.approvalNo())) {
-                continue;
-            }
-            String category = merchantCategoryMapper.classify(item.merchantName(), item.merchantType()).getDisplayName();
-            transactionRepository.save(Transaction.builder()
+
+        // 아직 저장되지 않은 거래만 모아서, AI 분류 호출을 한 번(내부적으로는 청크 단위)만 수행한다.
+        List<CodefTransactionItem> newItems = items.stream()
+                .filter(item -> !transactionRepository.existsByCardAndApprovalNo(card, item.approvalNo()))
+                .toList();
+        List<MerchantInfo> merchantInfos = newItems.stream()
+                .map(item -> new MerchantInfo(item.merchantName(), item.merchantType()))
+                .toList();
+        List<String> categories = categoryClassificationService.classifyMerchants(merchantInfos);
+
+        List<Transaction> toSave = new ArrayList<>();
+        for (int i = 0; i < newItems.size(); i++) {
+            CodefTransactionItem item = newItems.get(i);
+            toSave.add(Transaction.builder()
                     .card(card)
                     .approvalNo(item.approvalNo())
                     .merchantName(item.merchantName())
                     .merchantType(item.merchantType())
-                    .category(category)
+                    .category(categories.get(i))
                     .amount(parseAmount(item.usedAmount()))
                     .approvedAt(parseApprovedAt(item.usedDate(), item.usedTime()))
                     .build());
-            syncedCount++;
         }
+        transactionRepository.saveAll(toSave);
 
-        return new SyncResultResponse(syncedCount, items.size());
+        return new SyncResultResponse(toSave.size(), items.size());
     }
 
     public List<TransactionResponse> getTransactions(Long userId, Long cardId) {
@@ -145,17 +154,19 @@ public class CardService {
     }
 
     /**
-     * 이미 저장된 모든 Transaction의 category를 merchantName/merchantType 기준으로 다시 계산해서 채운다.
+     * 이미 저장된 모든 Transaction의 category를 merchantName/merchantType 기준으로 AI에게 다시 판단시켜 채운다.
      * 사용자 범위가 아닌 전체 데이터 대상 관리자용 배치 작업이다.
      */
     @Transactional
     public List<Transaction> reclassifyAllTransactions() {
         List<Transaction> transactions = transactionRepository.findAll();
-        for (Transaction transaction : transactions) {
-            String category = merchantCategoryMapper
-                    .classify(transaction.getMerchantName(), transaction.getMerchantType())
-                    .getDisplayName();
-            transaction.updateCategory(category);
+        List<MerchantInfo> merchantInfos = transactions.stream()
+                .map(t -> new MerchantInfo(t.getMerchantName(), t.getMerchantType()))
+                .toList();
+        List<String> categories = categoryClassificationService.classifyMerchants(merchantInfos);
+
+        for (int i = 0; i < transactions.size(); i++) {
+            transactions.get(i).updateCategory(categories.get(i));
         }
         return transactions;
     }

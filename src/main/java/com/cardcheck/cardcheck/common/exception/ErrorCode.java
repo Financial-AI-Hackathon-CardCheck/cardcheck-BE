@@ -14,6 +14,7 @@ public enum ErrorCode {
     INVALID_TOKEN(HttpStatus.UNAUTHORIZED, "유효하지 않거나 만료된 토큰입니다. 다시 로그인해주세요."),
     CARD_NOT_FOUND(HttpStatus.NOT_FOUND, "카드 정보를 찾을 수 없습니다."),
     CODEF_API_ERROR(HttpStatus.BAD_GATEWAY, "카드사 데이터 조회 중 오류가 발생했습니다."),
+    BENEFIT_PARSING_FAILED(HttpStatus.BAD_GATEWAY, "약관 분석에 실패했습니다. 다시 시도하거나 수동으로 입력해주세요."),
     INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 내부 오류가 발생했습니다.");
 
     private final HttpStatus httpStatus;

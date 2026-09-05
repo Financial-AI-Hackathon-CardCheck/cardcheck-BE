@@ -1,0 +1,20 @@
+### 로그인 (accessToken 확보) - 아래 요청들에서 재사용
+# @name login
+POST http://localhost:8090/auth/login
+Content-Type: application/json
+
+{
+  "email": "test@example.com",
+  "password": "password123"
+}
+
+### 사전 준비 1) 카드 혜택 카탈로그가 있어야 의미 있는 결과가 나옵니다.
+# benefit.http의 confirm 요청으로 CardProduct/CardBenefitRule을 먼저 등록해두세요.
+# (예: "테스트 체크카드" - 카페 10%/5000원한도, 대중교통 10%)
+
+### 사전 준비 2) 사용자가 카드 연결(POST /cards/connect) + 거래내역 동기화(POST /cards/{cardId}/sync)를
+# 마쳐서 Transaction.category가 채워져 있어야 합니다. (card.http 등 참고)
+
+### 사용자 소비 분석 기반 카드 혜택 최적 분배 + 업그레이드 추천 조회
+GET http://localhost:8090/recommendations
+Authorization: Bearer {{login.response.body.data.accessToken}}

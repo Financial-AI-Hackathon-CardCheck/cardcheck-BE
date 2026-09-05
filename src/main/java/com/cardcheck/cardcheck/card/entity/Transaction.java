@@ -47,11 +47,11 @@ public class Transaction {
     @Column(nullable = false, length = 100)
     private String merchantName;
 
-    /** CODEF의 resMemberStoreType 원본 값. MerchantCategoryMapper 분류에 쓰이는 원시값이라 그대로 보존한다. */
+    /** CODEF의 resMemberStoreType 원본 값. CategoryClassificationService(AI) 분류에 쓰이는 원시값이라 그대로 보존한다. */
     @Column(length = 100)
     private String merchantType;
 
-    /** MerchantCategoryMapper로 분류한 우리 서비스 카테고리 (예: "카페", "대중교통"). 기존 데이터는 재분류 전까지 null. */
+    /** CategoryClassificationService(AI)로 분류한 우리 서비스 카테고리 (예: "카페", "대중교통"). 기존 데이터는 재분류 전까지 null. */
     @Column(length = 30)
     private String category;
 
