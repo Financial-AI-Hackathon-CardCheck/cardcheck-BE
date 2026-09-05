@@ -31,7 +31,7 @@ public class BenefitService {
                 .build();
 
         for (BenefitItem benefit : request.benefits()) {
-            product.addBenefitRule(benefit.category(), benefit.discountRate(), benefit.monthlyCap());
+            product.addBenefitRule(benefit.category(), benefit.discountRate(), benefit.monthlyCap(), benefit.minSpend(), benefit.eligibleMerchants());
         }
 
         CardProduct saved = cardProductRepository.save(product);

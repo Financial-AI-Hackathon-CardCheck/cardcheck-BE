@@ -14,7 +14,7 @@ public record CardProductResponse(
 ) {
     public static CardProductResponse from(CardProduct product) {
         List<BenefitItem> benefits = product.getBenefitRules().stream()
-                .map(rule -> new BenefitItem(rule.getCategory(), rule.getDiscountRate(), rule.getMonthlyCap()))
+                .map(rule -> new BenefitItem(rule.getCategory(), rule.getDiscountRate(), rule.getMonthlyCap(), rule.getMinSpend(), rule.getEligibleMerchants()))
                 .toList();
         return new CardProductResponse(
                 product.getId(),

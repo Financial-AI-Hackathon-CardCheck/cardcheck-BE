@@ -37,4 +37,9 @@ gemini:
   api-key: ${GEMINI_API_KEY}
   model: ${GEMINI_MODEL:gemini-3.6-flash}
   host: ${GEMINI_HOST:https://generativelanguage.googleapis.com}
-  max-tokens: ${GEMINI_MAX_TOKENS:4096}
+  max-tokens: ${GEMINI_MAX_TOKENS:8192}
+
+logging:
+  level:
+    # 보유 카드 <-> 혜택 카탈로그 매칭 시도/실패 원인을 확인하려면 DEBUG로 낮추세요.
+    com.cardcheck.cardcheck.recommendation.service.CardMatchingService: INFO

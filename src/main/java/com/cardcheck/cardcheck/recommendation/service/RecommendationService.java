@@ -11,6 +11,7 @@ import com.cardcheck.cardcheck.card.repository.CardRepository;
 import com.cardcheck.cardcheck.card.repository.TransactionRepository;
 import com.cardcheck.cardcheck.recommendation.dto.BetterCardDto;
 import com.cardcheck.cardcheck.recommendation.dto.CategoryAllocationDto;
+import com.cardcheck.cardcheck.recommendation.dto.MinSpendProgressDto;
 import com.cardcheck.cardcheck.recommendation.dto.RecommendationResponse;
 import com.cardcheck.cardcheck.recommendation.dto.UpgradeRecommendationDto;
 import lombok.RequiredArgsConstructor;
@@ -27,9 +28,10 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Set;
 
 /**
  * 사용자 소비 분석 기반 카드 혜택 최적 분배 + 업그레이드 추천.
@@ -50,6 +52,7 @@ public class RecommendationService {
     private final CardProductRepository cardProductRepository;
     private final GeminiClient geminiClient;
     private final ObjectMapper objectMapper;
+    private final CardMatchingService cardMatchingService;
 
     public RecommendationResponse recommend(Long userId) {
         List<Card> ownedCards = cardRepository.findAllByUserId(userId);
@@ -62,17 +65,26 @@ public class RecommendationService {
 
         Map<String, CategoryAggregate> aggregatesByCategory = aggregateByCategory(transactions);
 
+        // 혜택 항목별 minSpend(전월실적) 충족 여부를 판단하기 위한 "카드별 실제 이용금액".
+        // 보유 카드는 그 Card로 실제 결제한 이번 달 전체 금액(카테고리 무관)을 사용한다.
+        Map<Long, BigDecimal> ownedCardTotalSpend = aggregateTotalSpentByCard(transactions);
+
         List<CategoryAllocationDto> allocations = new ArrayList<>();
         BigDecimal totalMissedAmount = BigDecimal.ZERO;
         UpgradeRecommendationDto upgradeRecommendation = null;
         BigDecimal bestUpgradeDiff = BigDecimal.ZERO;
 
+        // 규칙(rule) 단위로 "대상 가맹점 매칭" AI 호출 결과를 캐싱해, 같은 규칙이 보유/카탈로그 탐색에서
+        // 중복 평가돼도 호출이 한 번만 나가도록 한다.
+        Map<Long, Set<String>> matchedMerchantsCache = new HashMap<>();
+
         for (CategoryAggregate aggregate : aggregatesByCategory.values()) {
             String category = aggregate.category();
             BigDecimal totalSpent = aggregate.totalSpent();
 
-            BestBenefit bestOwned = findBestBenefit(ownedCards, ownedCardIdToProduct, category, totalSpent);
-            BestBenefit catalogBest = findBestBenefit(catalog, category, totalSpent);
+            BestBenefit bestOwned = findBestBenefitOwned(ownedCards, ownedCardIdToProduct, ownedCardTotalSpend,
+                    category, aggregate, matchedMerchantsCache);
+            BestBenefit catalogBest = findBestBenefitCatalog(catalog, category, aggregate, matchedMerchantsCache);
 
             BigDecimal ownedDiscount = bestOwned != null ? bestOwned.discount() : BigDecimal.ZERO;
             BigDecimal catalogDiscount = catalogBest != null ? catalogBest.discount() : BigDecimal.ZERO;
@@ -94,12 +106,17 @@ public class RecommendationService {
 
             totalMissedAmount = totalMissedAmount.add(diff);
 
+            // bestOwnedCard가 없으면(혜택 매칭 자체가 안 된 경우) 실적 문제가 아니므로 null.
+            // bestOwnedCard가 있으면 그 카드로 실제 적용된 혜택 규칙의 minSpend와, 그 카드의 이번 달 전체 결제 총액을 비교한다.
+            MinSpendProgressDto minSpendProgress = buildMinSpendProgress(bestOwned);
+
             allocations.add(new CategoryAllocationDto(
                     category,
                     totalSpent,
                     aggregate.count(),
                     bestOwned != null ? bestOwned.cardName() : null,
                     ownedDiscount,
+                    minSpendProgress,
                     betterCard
             ));
         }
@@ -109,6 +126,24 @@ public class RecommendationService {
         String aiSummary = generateAiSummary(allocations, totalMissedAmount, upgradeRecommendation);
 
         return new RecommendationResponse(allocations, totalMissedAmount, upgradeRecommendation, aiSummary);
+    }
+
+    /**
+     * bestOwned가 null(보유 카드 중 혜택 매칭 자체가 안 됨)이면 실적 문제가 아니라 애초에 혜택이 없는 케이스이므로 null.
+     * bestOwned가 있으면 그 카드에 적용된 혜택 규칙의 minSpend와 그 카드의 이번 달 전체 결제 총액을 비교해 진행 상황을 채운다.
+     */
+    private MinSpendProgressDto buildMinSpendProgress(BestBenefit bestOwned) {
+        if (bestOwned == null) {
+            return null;
+        }
+        BigDecimal current = bestOwned.cardTotalSpent();
+        BigDecimal required = BigDecimal.valueOf(bestOwned.minSpend());
+        BigDecimal remaining = required.subtract(current);
+        if (remaining.compareTo(BigDecimal.ZERO) < 0) {
+            remaining = BigDecimal.ZERO;
+        }
+        boolean achieved = current.compareTo(required) >= 0;
+        return new MinSpendProgressDto(bestOwned.minSpend(), current, remaining, achieved);
     }
 
     private List<Transaction> findRecentTransactions(Long userId) {
@@ -121,6 +156,16 @@ public class RecommendationService {
         return transactionRepository.findAllByCard_UserId(userId);
     }
 
+    /** 카드별 전체(전 카테고리 합산) 이용금액. minSpend 조건 충족 여부 판단에 쓰인다. */
+    private Map<Long, BigDecimal> aggregateTotalSpentByCard(List<Transaction> transactions) {
+        Map<Long, BigDecimal> result = new HashMap<>();
+        for (Transaction tx : transactions) {
+            Long cardId = tx.getCard().getId();
+            result.merge(cardId, tx.getAmount(), BigDecimal::add);
+        }
+        return result;
+    }
+
     private Map<String, CategoryAggregate> aggregateByCategory(List<Transaction> transactions) {
         Map<String, CategoryAggregate> result = new HashMap<>();
         for (Transaction tx : transactions) {
@@ -128,55 +173,35 @@ public class RecommendationService {
             if (category == null || category.isBlank()) {
                 continue; // 미분류 거래는 집계에서 제외
             }
-            result.merge(category, new CategoryAggregate(category, tx.getAmount(), 1), CategoryAggregate::merge);
+            List<Transaction> txs = new ArrayList<>();
+            txs.add(tx);
+            result.merge(category, new CategoryAggregate(category, tx.getAmount(), 1, txs), CategoryAggregate::merge);
         }
         return result;
     }
 
-    /** Card.cardName과 CardProduct.productName을 느슨하게(대소문자/공백 무시, 부분포함) 매칭한다. */
+    /** Card.cardName과 CardProduct.productName을 매칭한다(표기 차이 대응은 CardMatchingService 참고). */
     private Map<Long, CardProduct> matchOwnedCardsToProducts(List<Card> ownedCards, List<CardProduct> catalog) {
         Map<Long, CardProduct> matched = new HashMap<>();
         for (Card card : ownedCards) {
-            findMatchingProduct(card.getCardName(), catalog).ifPresent(product -> matched.put(card.getId(), product));
+            cardMatchingService.findMatchingProduct(card.getCardName(), catalog)
+                    .ifPresent(product -> matched.put(card.getId(), product));
         }
         return matched;
     }
 
-    private Optional<CardProduct> findMatchingProduct(String cardName, List<CardProduct> catalog) {
-        if (cardName == null || cardName.isBlank()) {
-            return Optional.empty();
-        }
-        // 1차: 정확히 일치(대소문자 무시)
-        for (CardProduct product : catalog) {
-            if (cardName.trim().equalsIgnoreCase(product.getProductName().trim())) {
-                return Optional.of(product);
-            }
-        }
-        // 2차: 공백 제거 후 서로 포함 관계(느슨한 매칭)
-        String normalizedCardName = normalize(cardName);
-        for (CardProduct product : catalog) {
-            String normalizedProductName = normalize(product.getProductName());
-            if (normalizedCardName.contains(normalizedProductName) || normalizedProductName.contains(normalizedCardName)) {
-                return Optional.of(product);
-            }
-        }
-        return Optional.empty();
-    }
-
-    private String normalize(String value) {
-        return value.trim().toLowerCase().replaceAll("\\s+", "");
-    }
-
     /** 보유 카드 중, 매칭된 혜택 정보로 특정 카테고리에서 가장 유리한 카드를 찾는다. */
-    private BestBenefit findBestBenefit(List<Card> ownedCards, Map<Long, CardProduct> ownedCardIdToProduct,
-                                         String category, BigDecimal totalSpent) {
+    private BestBenefit findBestBenefitOwned(List<Card> ownedCards, Map<Long, CardProduct> ownedCardIdToProduct,
+                                              Map<Long, BigDecimal> ownedCardTotalSpend, String category,
+                                              CategoryAggregate aggregate, Map<Long, Set<String>> matchedMerchantsCache) {
         BestBenefit best = null;
         for (Card card : ownedCards) {
             CardProduct product = ownedCardIdToProduct.get(card.getId());
             if (product == null) {
                 continue; // 혜택 정보 없음 -> 계산에서 제외
             }
-            BestBenefit candidate = benefitFor(product, category, totalSpent, card.getCardName());
+            BigDecimal cardTotalSpent = ownedCardTotalSpend.getOrDefault(card.getId(), BigDecimal.ZERO);
+            BestBenefit candidate = benefitFor(product, category, aggregate, card.getCardName(), cardTotalSpent, matchedMerchantsCache);
             if (candidate != null && (best == null || candidate.discount().compareTo(best.discount()) > 0)) {
                 best = candidate;
             }
@@ -184,11 +209,19 @@ public class RecommendationService {
         return best;
     }
 
-    /** 카탈로그 전체 카드상품 중 특정 카테고리 최고 혜택 카드를 찾는다. */
-    private BestBenefit findBestBenefit(List<CardProduct> catalog, String category, BigDecimal totalSpent) {
+    /**
+     * 카탈로그 전체 카드상품(업그레이드 추천 후보) 중 특정 카테고리 최고 혜택 카드를 찾는다.
+     * 설계 의도: 미보유 카드는 실제로 결제해본 적이 없으므로 전월실적(cardTotalSpent)을 0원으로 간주한다.
+     * 그 결과 benefitFor()의 minSpend 필터에 의해 minSpend > 0인 혜택 규칙은 전부 후보에서 제외되고,
+     * minSpend = 0(실적 조건 없음)인 혜택만 "확실히 받을 수 있는 혜택"으로 남는다.
+     * 사용자의 전체 소비액 등으로 실적을 채울 것이라고 낙관적으로 가정하지 않고, 실제로 써봐야 아는 것이므로
+     * 보수적으로(실적 조건이 있는 혜택은 추천에 포함하지 않는 방향으로) 계산한다.
+     */
+    private BestBenefit findBestBenefitCatalog(List<CardProduct> catalog, String category,
+                                                CategoryAggregate aggregate, Map<Long, Set<String>> matchedMerchantsCache) {
         BestBenefit best = null;
         for (CardProduct product : catalog) {
-            BestBenefit candidate = benefitFor(product, category, totalSpent, product.getProductName());
+            BestBenefit candidate = benefitFor(product, category, aggregate, product.getProductName(), BigDecimal.ZERO, matchedMerchantsCache);
             if (candidate != null && (best == null || candidate.discount().compareTo(best.discount()) > 0)) {
                 best = candidate;
             }
@@ -196,14 +229,127 @@ public class RecommendationService {
         return best;
     }
 
-    private BestBenefit benefitFor(CardProduct product, String category, BigDecimal totalSpent, String displayName) {
+    /**
+     * 같은 category 값을 가진 혜택 규칙이 여러 개 있을 수 있다(할인율/한도/실적조건/대상가맹점이 다른 별도 항목).
+     *
+     * "실적 조건 충족 여부"와 "할인액 계산"은 서로 다른 금액 기준을 쓴다는 점이 중요하다.
+     * - 실적 충족 여부: cardTotalSpent, 즉 그 카드로 실제 결제한 이번 달 전체 금액(카테고리 무관)과
+     *   각 규칙의 minSpend를 비교한다. category별 지출 총액(aggregate.totalSpent())은 여기 쓰지 않는다.
+     * - 할인액 계산: aggregate(해당 카테고리 지출) 기준으로, eligibleMerchants가 있으면 그중 매칭된
+     *   가맹점 지출만 사용한다(resolveEligibleSpent).
+     * cardTotalSpent로 minSpend를 충족하는 규칙만 후보로 삼고, 후보 중 실제 할인액이 가장 큰 규칙을 적용한다.
+     */
+    private BestBenefit benefitFor(CardProduct product, String category, CategoryAggregate aggregate,
+                                    String displayName, BigDecimal cardTotalSpent,
+                                    Map<Long, Set<String>> matchedMerchantsCache) {
+        BestBenefit best = null;
         for (CardBenefitRule rule : product.getBenefitRules()) {
-            if (rule.getCategory().equals(category)) {
-                BigDecimal discount = calculateDiscount(totalSpent, rule.getDiscountRate(), rule.getMonthlyCap());
-                return new BestBenefit(displayName, discount);
+            if (!rule.getCategory().equals(category)) {
+                continue;
+            }
+            if (cardTotalSpent.compareTo(BigDecimal.valueOf(rule.getMinSpend())) < 0) {
+                continue; // 이 혜택 항목의 전월실적 조건을 충족하지 못함 -> 후보에서 제외
+            }
+            BigDecimal eligibleSpent = resolveEligibleSpent(rule, aggregate, matchedMerchantsCache);
+            BigDecimal discount = calculateDiscount(eligibleSpent, rule.getDiscountRate(), rule.getMonthlyCap());
+            if (best == null || discount.compareTo(best.discount()) > 0) {
+                best = new BestBenefit(displayName, discount, rule.getMinSpend(), cardTotalSpent);
             }
         }
-        return null;
+        return best;
+    }
+
+    /**
+     * 규칙에 대상 가맹점 제한(eligibleMerchants)이 없으면 카테고리 전체 지출액을 그대로 쓴다.
+     * 제한이 있으면 그 카테고리의 실제 거래 가맹점명들 중 대상 가맹점에 해당하는 것만 AI로 판별해
+     * 그 금액만 할인 계산에 사용한다. 같은 규칙에 대한 판별 결과는 캐시해서 한 번만 호출한다.
+     */
+    private BigDecimal resolveEligibleSpent(CardBenefitRule rule, CategoryAggregate aggregate,
+                                             Map<Long, Set<String>> matchedMerchantsCache) {
+        List<String> eligibleMerchants = rule.getEligibleMerchants();
+        if (eligibleMerchants == null || eligibleMerchants.isEmpty()) {
+            return aggregate.totalSpent();
+        }
+
+        Set<String> matched = matchedMerchantsCache.computeIfAbsent(rule.getId(),
+                id -> matchEligibleMerchants(aggregate, eligibleMerchants));
+
+        BigDecimal eligibleSpent = BigDecimal.ZERO;
+        for (Transaction tx : aggregate.transactions()) {
+            if (matched.contains(tx.getMerchantName())) {
+                eligibleSpent = eligibleSpent.add(tx.getAmount());
+            }
+        }
+        return eligibleSpent;
+    }
+
+    /**
+     * 카테고리 내 실제 거래 가맹점명 목록 중, 혜택 규칙의 대상 가맹점(eligibleMerchants)에 해당하는 것만
+     * Gemini에게 한 번의 호출로 판별시킨다. 실패 시 혜택을 부풀리지 않기 위해 보수적으로 빈 집합(할인 0원)을 반환한다.
+     */
+    private Set<String> matchEligibleMerchants(CategoryAggregate aggregate, List<String> eligibleMerchants) {
+        Set<String> uniqueMerchants = new HashSet<>();
+        for (Transaction tx : aggregate.transactions()) {
+            uniqueMerchants.add(tx.getMerchantName());
+        }
+
+        try {
+            String systemPrompt = """
+                    당신은 카드 거래 가맹점명이 특정 카드 혜택의 대상 가맹점 목록에 해당하는지 판별하는 도우미입니다.
+                    사용자 메시지에 "대상 가맹점 목록"과 "거래 가맹점명 목록"이 주어집니다.
+                    거래 가맹점명 목록 중, 대상 가맹점 목록에 해당하는(같은 브랜드/상호로 볼 수 있는) 가맹점명만 골라
+                    JSON 배열로 응답하세요. 대상 가맹점 목록에 없는 가맹점명은 절대 포함하지 마세요.
+                    애매하면 포함하지 말고 제외하세요(보수적으로 판단).
+                    반드시 아래 JSON 배열 형식으로만 응답하세요. 입력에 없던 가맹점명을 새로 만들어내지 마세요.
+                    JSON 외의 설명, 코드블록 마크다운(```), 주석을 절대 포함하지 마세요.
+
+                    출력 형식: ["가맹점명1", "가맹점명2"]
+                    """;
+            String userPrompt = """
+                    대상 가맹점 목록: %s
+                    거래 가맹점명 목록: %s
+                    """.formatted(eligibleMerchants, uniqueMerchants);
+
+            String rawResponse = geminiClient.complete(systemPrompt, userPrompt);
+            return parseMatchedMerchants(rawResponse, uniqueMerchants);
+        } catch (BenefitParsingException e) {
+            log.error("대상 가맹점 매칭 AI 호출 실패, 해당 카테고리는 할인 0원으로 보수적 처리합니다. eligibleMerchants={}",
+                    eligibleMerchants, e);
+            return Set.of();
+        } catch (RuntimeException e) {
+            log.error("대상 가맹점 매칭 중 예상치 못한 오류, 해당 카테고리는 할인 0원으로 보수적 처리합니다. eligibleMerchants={}",
+                    eligibleMerchants, e);
+            return Set.of();
+        }
+    }
+
+    private Set<String> parseMatchedMerchants(String rawResponse, Set<String> uniqueMerchants) {
+        int start = rawResponse.indexOf('[');
+        int end = rawResponse.lastIndexOf(']');
+        if (start < 0 || end < 0 || end < start) {
+            log.error("대상 가맹점 매칭 응답에서 JSON 배열을 찾을 수 없음, 할인 0원으로 처리: {}", rawResponse);
+            return Set.of();
+        }
+        String json = rawResponse.substring(start, end + 1);
+
+        try {
+            var root = objectMapper.readTree(json);
+            if (!root.isArray()) {
+                return Set.of();
+            }
+            Set<String> matched = new HashSet<>();
+            for (var node : root) {
+                String value = node.asString(null);
+                // AI가 만들어낸 값이 아니라 실제 거래 가맹점명 목록에 있는 것만 신뢰한다.
+                if (value != null && uniqueMerchants.contains(value)) {
+                    matched.add(value);
+                }
+            }
+            return matched;
+        } catch (Exception e) {
+            log.error("대상 가맹점 매칭 응답 파싱 실패, 할인 0원으로 처리: {}", rawResponse, e);
+            return Set.of();
+        }
     }
 
     private BigDecimal calculateDiscount(BigDecimal spent, BigDecimal discountRate, Long monthlyCap) {
@@ -276,12 +422,17 @@ public class RecommendationService {
         return root;
     }
 
-    private record CategoryAggregate(String category, BigDecimal totalSpent, int count) {
+    private record CategoryAggregate(String category, BigDecimal totalSpent, int count, List<Transaction> transactions) {
         private CategoryAggregate merge(CategoryAggregate other) {
-            return new CategoryAggregate(category, totalSpent.add(other.totalSpent), count + other.count);
+            List<Transaction> merged = new ArrayList<>(transactions);
+            merged.addAll(other.transactions);
+            return new CategoryAggregate(category, totalSpent.add(other.totalSpent), count + other.count, merged);
         }
     }
 
-    private record BestBenefit(String cardName, BigDecimal discount) {
+    /**
+     * minSpend/cardTotalSpent는 minSpendProgress 응답 구성을 위해 함께 들고 다닌다(할인 계산 자체에는 영향 없음).
+     */
+    private record BestBenefit(String cardName, BigDecimal discount, Long minSpend, BigDecimal cardTotalSpent) {
     }
 }

@@ -70,12 +70,15 @@ public class CardProduct {
         this.annualFee = annualFee;
     }
 
-    public void addBenefitRule(String category, BigDecimal discountRate, Long monthlyCap) {
+    public void addBenefitRule(String category, BigDecimal discountRate, Long monthlyCap, Long minSpend,
+                                List<String> eligibleMerchants) {
         this.benefitRules.add(CardBenefitRule.builder()
                 .cardProduct(this)
                 .category(category)
                 .discountRate(discountRate)
                 .monthlyCap(monthlyCap)
+                .minSpend(minSpend)
+                .eligibleMerchants(eligibleMerchants)
                 .build());
     }
 }

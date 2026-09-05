@@ -34,10 +34,45 @@ Content-Type: application/json
   "organization": "0306",
   "minSpend": 300000,
   "benefits": [
-    {"category": "카페", "discountRate": 10, "monthlyCap": 5000},
-    {"category": "편의점", "discountRate": 5, "monthlyCap": 3000},
-    {"category": "대중교통", "discountRate": 10, "monthlyCap": null},
-    {"category": "통신비", "discountRate": 5, "monthlyCap": 2000}
+    {"category": "카페", "discountRate": 10, "monthlyCap": 5000, "minSpend": 300000, "eligibleMerchants": []},
+    {"category": "편의점", "discountRate": 5, "monthlyCap": 3000, "minSpend": 300000, "eligibleMerchants": []},
+    {"category": "대중교통", "discountRate": 10, "monthlyCap": null, "minSpend": 300000, "eligibleMerchants": []},
+    {"category": "통신비", "discountRate": 5, "monthlyCap": 2000, "minSpend": 300000, "eligibleMerchants": []}
+  ]
+}
+
+### 2-1단계) 대상 가맹점 제한이 있는 혜택 저장 예시 (I-포켓몬 카드)
+# 온라인쇼핑 혜택이 쿠팡/G마켓/옥션/11번가에서만 적용되도록 eligibleMerchants를 채워서 저장합니다.
+POST http://localhost:8090/admin/benefits/confirm
+Authorization: Bearer {{login.response.body.data.accessToken}}
+Content-Type: application/json
+
+{
+  "cardName": "I-포켓몬 카드",
+  "organization": "0306",
+  "minSpend": 300000,
+  "benefits": [
+    {"category": "온라인쇼핑", "discountRate": 0.6, "monthlyCap": 10000, "minSpend": 300000, "eligibleMerchants": ["쿠팡", "G마켓", "옥션", "11번가"]},
+    {"category": "카페", "discountRate": 10, "monthlyCap": 5000, "minSpend": 300000, "eligibleMerchants": []}
+  ]
+}
+
+### 2-2단계) 실적 구간별로 혜택이 다른 카드 저장 예시 (IBK 나라사랑카드류)
+# 8만원 이상 구간(편의점 CU/GS25, 군마트 PX)과 20만원 이상 구간(온라인쇼핑)이 서로 다른 minSpend를 가지며,
+# 같은 "편의점" 카테고리라도 대상 가맹점이 다른 두 항목(CU/GS25 vs 군마트 PX)이 병합되지 않고 각각 저장됩니다.
+POST http://localhost:8090/admin/benefits/confirm
+Authorization: Bearer {{login.response.body.data.accessToken}}
+Content-Type: application/json
+
+{
+  "cardName": "IBK 나라사랑카드",
+  "organization": "0304",
+  "minSpend": 80000,
+  "benefits": [
+    {"category": "편의점", "discountRate": 10, "monthlyCap": 10000, "minSpend": 80000, "eligibleMerchants": ["CU", "GS25"]},
+    {"category": "편의점", "discountRate": 10, "monthlyCap": null, "minSpend": 80000, "eligibleMerchants": ["군마트", "PX"]},
+    {"category": "통신비", "discountRate": 5, "monthlyCap": 2000, "minSpend": 80000, "eligibleMerchants": []},
+    {"category": "온라인쇼핑", "discountRate": 3, "monthlyCap": 15000, "minSpend": 200000, "eligibleMerchants": []}
   ]
 }
 

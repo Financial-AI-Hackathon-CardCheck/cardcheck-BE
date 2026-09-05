@@ -11,6 +11,7 @@ public record CategoryAllocationDto(
         int transactionCount,
         String bestOwnedCard,
         BigDecimal expectedDiscount,
+        MinSpendProgressDto minSpendProgress,
         BetterCardDto betterCardAvailable
 ) {
 }

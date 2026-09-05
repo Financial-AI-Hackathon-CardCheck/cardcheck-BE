@@ -56,10 +56,21 @@ public class BenefitParsingService {
     private ParsedBenefitResponse buildParsedResponse(String rawResponse, String cardName, String organization) {
         JsonNode root = parseJson(rawResponse);
 
-        Long minSpend = asLong(root.get("minSpend"), 0L);
         List<BenefitItem> benefits = extractBenefits(root.get("benefits"));
+        // 카드 전체 minSpend는 AI 응답을 그대로 믿지 않고, "이 카드를 쓰기 위한 가장 낮은 실적 조건"이 되도록
+        // 실제 저장될 혜택 항목별 minSpend 중 최솟값으로 코드에서 직접 계산한다(항목별 실적 구간이 여러 개인 카드 대응).
+        Long minSpend = resolveCardMinSpend(root.get("minSpend"), benefits);
 
         return new ParsedBenefitResponse(cardName, organization, minSpend, benefits);
+    }
+
+    /** 혜택 항목이 하나라도 있으면 그 중 최소 minSpend를, 없으면 AI가 응답한 카드 전체 minSpend(없으면 0)를 사용한다. */
+    private Long resolveCardMinSpend(JsonNode rootMinSpendNode, List<BenefitItem> benefits) {
+        return benefits.stream()
+                .map(BenefitItem::minSpend)
+                .filter(java.util.Objects::nonNull)
+                .min(Long::compareTo)
+                .orElseGet(() -> asLong(rootMinSpendNode, 0L));
     }
 
     private String buildSystemPrompt() {
@@ -79,16 +90,36 @@ public class BenefitParsingService {
                   "기타"도 목록에 포함된 정식 카테고리이니 임의의 다른 이름을 만들지 마세요.
                 - discountRate는 할인율을 숫자(%%)로만 표기합니다. 예: 10%% 할인 -> 10, 0.5%% 적립 -> 0.5
                 - monthlyCap은 월 할인/적립 한도를 원 단위 정수로 표기합니다. 한도 정보가 없으면 null.
-                - minSpend는 전월실적 최소금액을 원 단위 정수로 표기합니다. 조건이 없으면 0.
-                - 같은 카테고리가 여러 번 나오면 대표값 하나로 합칩니다.
+                - minSpend는 이 혜택 "항목 하나"에 적용되는 전월실적 최소금액을 원 단위 정수로 표기합니다.
+                  카드 전체에 실적 구간이 여러 개인 경우(예: "전월실적 8만원 이상 A,B,C 혜택 / 20만원 이상 D,E,F 혜택")
+                  각 혜택 항목이 실제로 속한 구간의 금액을 정확히 넣으세요(A,B,C는 80000, D,E,F는 200000).
+                  실적 조건이 아예 없는 카드/항목이면 0으로 표기합니다.
+                - eligibleMerchants는 해당 혜택 항목이 적용되는 대상 가맹점명/브랜드명 목록입니다.
+                  원문에 언급된 가맹점명/브랜드명을 그대로(줄임말도 원문 표기 그대로) 배열로 담으세요.
+                  예: "온라인쇼핑 - 쿠팡, G마켓, 옥션, 11번가에서만 0.6%% 할인" -> ["쿠팡","G마켓","옥션","11번가"]
+                  원문에 "전 가맹점", "모든 카페", "업종 내 모든 가맹점" 처럼 대상 제한이 없다고 명시되어 있거나
+                  특정 가맹점 언급이 전혀 없으면 eligibleMerchants는 반드시 빈 배열 []로 응답하세요.
+                  카테고리 자체(예: "카페", "온라인쇼핑")를 eligibleMerchants에 넣지 마세요. 가맹점명/브랜드명만 넣으세요.
+                - 같은 category 값을 가진 항목이 여러 개 나올 수 있습니다. 동일한 카테고리에 속하더라도
+                  할인율, 월 한도, 실적 조건, 대상 가맹점 중 하나라도 다르면 절대 하나로 합치지 말고
+                  별도의 benefits 항목으로 각각 출력하세요. 예를 들어 "편의점(CU,GS25) 10%% 할인, 월 1만원 한도"와
+                  "군마트(PX) 10%% 할인"은 둘 다 category="편의점"이지만 대상 가맹점이 다르므로 서로 다른
+                  두 개의 항목으로 각각 출력해야 합니다.
+                - 원문에 있는 모든 개별 혜택 항목을 빠짐없이 나열하세요. 항목을 다 뽑았다고 판단되면,
+                  원문을 처음부터 다시 훑어보며 빠뜨린 항목이 없는지 스스로 재확인한 뒤 최종 응답하세요.
+                - 각 혜택 항목의 discountRate/monthlyCap/minSpend를 추출할 때는 항목을 하나씩 순서대로 처리하고,
+                  반드시 그 항목 바로 옆이나 아래에 붙어있는 숫자만 사용하세요. 다른 항목에 속한 숫자를
+                  가져와 쓰거나 항목끼리 숫자를 뒤바꿔서(예: 편의점 한도와 통신비 한도를 교차 매칭) 넣지 마세요.
                 - 반드시 아래 JSON 형식으로만 응답하세요. JSON 외의 설명, 코드블록 마크다운(```), 주석을 절대 포함하지 마세요.
 
                 출력 형식:
                 {
                   "minSpend": 300000,
                   "benefits": [
-                    {"category": "카페", "discountRate": 10, "monthlyCap": 5000},
-                    {"category": "대중교통", "discountRate": 10, "monthlyCap": null}
+                    {"category": "카페", "discountRate": 10, "monthlyCap": 5000, "minSpend": 300000, "eligibleMerchants": []},
+                    {"category": "온라인쇼핑", "discountRate": 0.6, "monthlyCap": null, "minSpend": 300000, "eligibleMerchants": ["쿠팡", "G마켓", "옥션", "11번가"]},
+                    {"category": "편의점", "discountRate": 10, "monthlyCap": 10000, "minSpend": 80000, "eligibleMerchants": ["CU", "GS25"]},
+                    {"category": "편의점", "discountRate": 10, "monthlyCap": null, "minSpend": 80000, "eligibleMerchants": ["군마트", "PX"]}
                   ]
                 }
                 """.formatted(categoryList);
@@ -109,7 +140,9 @@ public class BenefitParsingService {
         return """
                 카드명: %s
                 첨부된 PDF는 이 카드의 약관/혜택 안내 문서입니다. 표와 레이아웃을 포함해 문서 전체를 분석하여
-                위 규칙에 따라 JSON으로 구조화해주세요.
+                위 규칙에 따라 JSON으로 구조화해주세요. 표에 실적 구간이 여러 개로 나뉘어 있으면 각 구간에
+                속한 혜택 항목을 정확히 구분하고, 표의 모든 행(작은 글씨의 개별 가맹점 항목 포함)을 빠짐없이
+                반영해주세요.
                 """.formatted(cardName);
     }
 
@@ -145,9 +178,29 @@ public class BenefitParsingService {
             }
             String category = normalizeCategory(node.get("category"));
             Long monthlyCap = asLong(node.get("monthlyCap"), null);
-            benefits.add(new BenefitItem(category, discountRate, monthlyCap));
+            Long itemMinSpend = asLong(node.get("minSpend"), 0L);
+            List<String> eligibleMerchants = extractEligibleMerchants(node.get("eligibleMerchants"));
+            benefits.add(new BenefitItem(category, discountRate, monthlyCap, itemMinSpend, eligibleMerchants));
         }
         return benefits;
+    }
+
+    /** 비어있거나 형식이 이상한 값은 "제한 없음"을 의미하는 빈 리스트로 처리한다. */
+    private List<String> extractEligibleMerchants(JsonNode node) {
+        List<String> merchants = new ArrayList<>();
+        if (node == null || !node.isArray()) {
+            return merchants;
+        }
+        for (JsonNode item : node) {
+            if (item == null || item.isNull()) {
+                continue;
+            }
+            String value = item.asString().trim();
+            if (!value.isEmpty()) {
+                merchants.add(value);
+            }
+        }
+        return merchants;
     }
 
     /** 16개 카테고리 체계에 없는 값은 "기타"로 강제 매핑한다. */
