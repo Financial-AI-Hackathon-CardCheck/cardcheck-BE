@@ -60,6 +60,17 @@ public class Card {
     @Column(nullable = false)
     private LocalDateTime updatedAt;
 
+    /**
+     * 카드 숨김 여부. false면 GET /cards 기본 응답과 추천(RecommendationService) 계산에서 제외된다.
+     * 하드 삭제가 아니므로 거래내역(Transaction)과 sync는 숨긴 뒤에도 그대로 유지/동작한다.
+     * columnDefinition으로 DEFAULT 1(true)을 명시해, ddl-auto=update로 컬럼이 추가될 때
+     * 기존에 저장돼 있던 카드들도 전부 true(보임)로 채워지도록 한다. (지정하지 않으면 MySQL이
+     * NOT NULL 컬럼 추가 시 숫자 타입 암묵적 기본값인 0=false로 채워, 기존 카드가 전부 숨겨지는
+     * 의도치 않은 결과가 된다.)
+     */
+    @Column(nullable = false, columnDefinition = "TINYINT(1) DEFAULT 1")
+    private boolean isActive = true;
+
     @Builder
     public Card(Long userId, String connectedId, String organization, String cardName,
                 String cardNo, String cardMemberName) {
@@ -69,5 +80,14 @@ public class Card {
         this.cardName = cardName;
         this.cardNo = cardNo;
         this.cardMemberName = cardMemberName;
+        this.isActive = true;
+    }
+
+    public void hide() {
+        this.isActive = false;
+    }
+
+    public void show() {
+        this.isActive = true;
     }
 }

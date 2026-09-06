@@ -10,5 +10,7 @@ public interface CardRepository extends JpaRepository<Card, Long> {
 
     List<Card> findAllByUserId(Long userId);
 
+    List<Card> findAllByUserIdAndIsActiveTrue(Long userId);
+
     Optional<Card> findByIdAndUserId(Long id, Long userId);
 }

@@ -85,10 +85,34 @@ public class CardService {
         return new ConnectCardResponse(connectedId, savedCards.stream().map(CardResponse::from).toList());
     }
 
-    public List<CardResponse> getCards(Long userId) {
-        return cardRepository.findAllByUserId(userId).stream()
+    /**
+     * includeHidden이 false(기본)면 숨긴(isActive=false) 카드는 제외하고, true면 전부 반환한다.
+     * 숨긴 카드를 다시 보이게 하려면 사용자가 먼저 그 목록을 볼 수 있어야 하므로 includeHidden 옵션을 둔다.
+     */
+    public List<CardResponse> getCards(Long userId, boolean includeHidden) {
+        List<Card> cards = includeHidden
+                ? cardRepository.findAllByUserId(userId)
+                : cardRepository.findAllByUserIdAndIsActiveTrue(userId);
+        return cards.stream()
                 .map(CardResponse::from)
                 .toList();
+    }
+
+    /** 본인 소유 카드만 숨김/다시 보이기 가능(findByIdAndUserId로 소유권 검증, 없으면 CardNotFoundException). */
+    @Transactional
+    public CardResponse hide(Long userId, Long cardId) {
+        Card card = cardRepository.findByIdAndUserId(cardId, userId)
+                .orElseThrow(CardNotFoundException::new);
+        card.hide();
+        return CardResponse.from(card);
+    }
+
+    @Transactional
+    public CardResponse show(Long userId, Long cardId) {
+        Card card = cardRepository.findByIdAndUserId(cardId, userId)
+                .orElseThrow(CardNotFoundException::new);
+        card.show();
+        return CardResponse.from(card);
     }
 
     /**

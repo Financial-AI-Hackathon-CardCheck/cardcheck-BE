@@ -11,10 +11,12 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -35,8 +37,19 @@ public class CardController {
     }
 
     @GetMapping
-    public ApiResponse<List<CardResponse>> getCards(@AuthenticationPrincipal Long userId) {
-        return ApiResponse.success(cardService.getCards(userId));
+    public ApiResponse<List<CardResponse>> getCards(@AuthenticationPrincipal Long userId,
+                                                      @RequestParam(defaultValue = "false") boolean includeHidden) {
+        return ApiResponse.success(cardService.getCards(userId, includeHidden));
+    }
+
+    @PatchMapping("/{cardId}/hide")
+    public ApiResponse<CardResponse> hide(@AuthenticationPrincipal Long userId, @PathVariable Long cardId) {
+        return ApiResponse.success(cardService.hide(userId, cardId), "카드를 숨겼습니다.");
+    }
+
+    @PatchMapping("/{cardId}/show")
+    public ApiResponse<CardResponse> show(@AuthenticationPrincipal Long userId, @PathVariable Long cardId) {
+        return ApiResponse.success(cardService.show(userId, cardId), "카드를 다시 표시합니다.");
     }
 
     @PostMapping("/{cardId}/sync")

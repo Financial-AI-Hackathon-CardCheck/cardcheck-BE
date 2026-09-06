@@ -56,13 +56,18 @@ public class RecommendationService {
     private final CardMatchingService cardMatchingService;
 
     public RecommendationResponse recommend(Long userId) {
-        List<Card> ownedCards = cardRepository.findAllByUserId(userId);
+        // 숨긴(isActive=false) 카드는 추천 계산 대상에서 제외한다. sync API는 그대로 두므로
+        // 숨긴 동안에도 거래내역은 계속 쌓이고, 다시 보이면 그 데이터가 바로 반영된다.
+        List<Card> ownedCards = cardRepository.findAllByUserIdAndIsActiveTrue(userId);
         List<CardProduct> catalog = cardProductRepository.findAllByOrderByIdDesc();
 
         // 보유 카드 <-> 카탈로그 카드상품 매칭 (매칭 안 되면 혜택 정보 없음으로 계산 제외)
         Map<Long, CardProduct> ownedCardIdToProduct = matchOwnedCardsToProducts(ownedCards, catalog);
 
-        List<Transaction> transactions = findRecentTransactions(userId);
+        // findRecentTransactions는 사용자 전체 카드 기준으로 조회하므로, 숨긴 카드의 거래는 별도로 걸러낸다.
+        List<Transaction> transactions = findRecentTransactions(userId).stream()
+                .filter(tx -> tx.getCard().isActive())
+                .toList();
 
         Map<String, CategoryAggregate> aggregatesByCategory = aggregateByCategory(transactions);
 

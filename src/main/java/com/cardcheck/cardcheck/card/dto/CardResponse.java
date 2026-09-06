@@ -7,7 +7,8 @@ public record CardResponse(
         String organization,
         String cardName,
         String cardNo,
-        String cardMemberName
+        String cardMemberName,
+        boolean isActive
 ) {
     public static CardResponse from(Card card) {
         return new CardResponse(
@@ -15,7 +16,8 @@ public record CardResponse(
                 card.getOrganization(),
                 card.getCardName(),
                 card.getCardNo(),
-                card.getCardMemberName()
+                card.getCardMemberName(),
+                card.isActive()
         );
     }
 }
