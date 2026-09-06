@@ -11,6 +11,7 @@ public record RecommendationResponse(
         List<CategoryAllocationDto> categoryAllocations,
         BigDecimal totalMissedAmount,
         UpgradeRecommendationDto upgradeRecommendation,
+        NextMilestoneDto nextMilestone,
         String aiSummary
 ) {
 }

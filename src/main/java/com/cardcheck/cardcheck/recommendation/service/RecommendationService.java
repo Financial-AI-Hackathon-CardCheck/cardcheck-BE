@@ -12,6 +12,7 @@ import com.cardcheck.cardcheck.card.repository.TransactionRepository;
 import com.cardcheck.cardcheck.recommendation.dto.BetterCardDto;
 import com.cardcheck.cardcheck.recommendation.dto.CategoryAllocationDto;
 import com.cardcheck.cardcheck.recommendation.dto.MinSpendProgressDto;
+import com.cardcheck.cardcheck.recommendation.dto.NextMilestoneDto;
 import com.cardcheck.cardcheck.recommendation.dto.RecommendationResponse;
 import com.cardcheck.cardcheck.recommendation.dto.UpgradeRecommendationDto;
 import lombok.RequiredArgsConstructor;
@@ -123,9 +124,10 @@ public class RecommendationService {
 
         allocations.sort(Comparator.comparing(CategoryAllocationDto::totalSpent).reversed());
 
+        NextMilestoneDto nextMilestone = findNextMilestone(allocations);
         String aiSummary = generateAiSummary(allocations, totalMissedAmount, upgradeRecommendation);
 
-        return new RecommendationResponse(allocations, totalMissedAmount, upgradeRecommendation, aiSummary);
+        return new RecommendationResponse(allocations, totalMissedAmount, upgradeRecommendation, nextMilestone, aiSummary);
     }
 
     /**
@@ -144,6 +146,27 @@ public class RecommendationService {
         }
         boolean achieved = current.compareTo(required) >= 0;
         return new MinSpendProgressDto(bestOwned.minSpend(), current, remaining, achieved);
+    }
+
+    /**
+     * minSpendProgress.achieved가 false인 카테고리들 중 remaining이 가장 작은(=실적 채우기까지 가장 가까운)
+     * 카테고리 하나를 안내한다. 해당하는 카테고리가 없으면 null.
+     */
+    private NextMilestoneDto findNextMilestone(List<CategoryAllocationDto> allocations) {
+        CategoryAllocationDto closest = null;
+        for (CategoryAllocationDto allocation : allocations) {
+            MinSpendProgressDto progress = allocation.minSpendProgress();
+            if (progress == null || progress.achieved()) {
+                continue;
+            }
+            if (closest == null || progress.remaining().compareTo(closest.minSpendProgress().remaining()) < 0) {
+                closest = allocation;
+            }
+        }
+        if (closest == null) {
+            return null;
+        }
+        return new NextMilestoneDto(closest.category(), closest.bestOwnedCard(), closest.minSpendProgress().remaining());
     }
 
     private List<Transaction> findRecentTransactions(Long userId) {
