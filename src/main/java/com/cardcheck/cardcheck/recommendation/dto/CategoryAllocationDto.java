@@ -12,6 +12,7 @@ public record CategoryAllocationDto(
         String bestOwnedCard,
         BigDecimal expectedDiscount,
         MinSpendProgressDto minSpendProgress,
+        ExpiringBenefitDto expiringBenefit,
         BetterCardDto betterCardAvailable
 ) {
 }

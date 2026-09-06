@@ -12,6 +12,7 @@ public record RecommendationResponse(
         BigDecimal totalMissedAmount,
         UpgradeRecommendationDto upgradeRecommendation,
         NextMilestoneDto nextMilestone,
+        List<UrgentExpiringBenefitDto> urgentExpiringBenefits,
         String aiSummary
 ) {
 }

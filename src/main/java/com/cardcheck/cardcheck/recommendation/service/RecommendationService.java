@@ -11,10 +11,12 @@ import com.cardcheck.cardcheck.card.repository.CardRepository;
 import com.cardcheck.cardcheck.card.repository.TransactionRepository;
 import com.cardcheck.cardcheck.recommendation.dto.BetterCardDto;
 import com.cardcheck.cardcheck.recommendation.dto.CategoryAllocationDto;
+import com.cardcheck.cardcheck.recommendation.dto.ExpiringBenefitDto;
 import com.cardcheck.cardcheck.recommendation.dto.MinSpendProgressDto;
 import com.cardcheck.cardcheck.recommendation.dto.NextMilestoneDto;
 import com.cardcheck.cardcheck.recommendation.dto.RecommendationResponse;
 import com.cardcheck.cardcheck.recommendation.dto.UpgradeRecommendationDto;
+import com.cardcheck.cardcheck.recommendation.dto.UrgentExpiringBenefitDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -25,7 +27,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -115,6 +119,7 @@ public class RecommendationService {
             // bestOwnedCard가 없으면(혜택 매칭 자체가 안 된 경우) 실적 문제가 아니므로 null.
             // bestOwnedCard가 있으면 그 카드로 실제 적용된 혜택 규칙의 minSpend와, 그 카드의 이번 달 전체 결제 총액을 비교한다.
             MinSpendProgressDto minSpendProgress = buildMinSpendProgress(bestOwned);
+            ExpiringBenefitDto expiringBenefit = buildExpiringBenefit(bestOwned, ownedDiscount, minSpendProgress);
 
             allocations.add(new CategoryAllocationDto(
                     category,
@@ -123,6 +128,7 @@ public class RecommendationService {
                     bestOwned != null ? bestOwned.cardName() : null,
                     ownedDiscount,
                     minSpendProgress,
+                    expiringBenefit,
                     betterCard
             ));
         }
@@ -130,9 +136,11 @@ public class RecommendationService {
         allocations.sort(Comparator.comparing(CategoryAllocationDto::totalSpent).reversed());
 
         NextMilestoneDto nextMilestone = findNextMilestone(allocations);
+        List<UrgentExpiringBenefitDto> urgentExpiringBenefits = findUrgentExpiringBenefits(allocations);
         String aiSummary = generateAiSummary(allocations, totalMissedAmount, upgradeRecommendation);
 
-        return new RecommendationResponse(allocations, totalMissedAmount, upgradeRecommendation, nextMilestone, aiSummary);
+        return new RecommendationResponse(allocations, totalMissedAmount, upgradeRecommendation, nextMilestone,
+                urgentExpiringBenefits, aiSummary);
     }
 
     /**
@@ -151,6 +159,54 @@ public class RecommendationService {
         }
         boolean achieved = current.compareTo(required) >= 0;
         return new MinSpendProgressDto(bestOwned.minSpend(), current, remaining, achieved);
+    }
+
+    /**
+     * 월 한도(monthlyCap)가 있는 혜택 중, 이번 달이 끝나기 전에 다 못 채우면 사라지는 남은 한도를 안내한다.
+     * 조건: bestOwned가 있고, 실적 조건이 없거나(minSpendProgress==null) 이미 충족했고(achieved),
+     * monthlyCap이 있으며, 아직 한도를 다 채우지 못한 경우(expectedDiscount < monthlyCap)만 대상이다.
+     * 실적 미달이면 할인이 어차피 0원이라 소멸 알림이 의미가 없으므로 제외한다.
+     */
+    private ExpiringBenefitDto buildExpiringBenefit(BestBenefit bestOwned, BigDecimal ownedDiscount,
+                                                      MinSpendProgressDto minSpendProgress) {
+        if (bestOwned == null) {
+            return null;
+        }
+        if (minSpendProgress != null && !minSpendProgress.achieved()) {
+            return null;
+        }
+        Long monthlyCap = bestOwned.monthlyCap();
+        if (monthlyCap == null) {
+            return null;
+        }
+        if (ownedDiscount.compareTo(BigDecimal.valueOf(monthlyCap)) >= 0) {
+            return null; // 이미 한도를 다 채움 -> 소멸될 게 없음
+        }
+        BigDecimal remaining = BigDecimal.valueOf(monthlyCap).subtract(ownedDiscount);
+        return new ExpiringBenefitDto(bestOwned.cardName(), monthlyCap, ownedDiscount, remaining, daysLeftInMonth());
+    }
+
+    /** 오늘(포함)부터 이번 달 마지막 날까지 남은 일수. 서버 시스템 날짜(LocalDate.now()) 기준. */
+    private int daysLeftInMonth() {
+        LocalDate today = LocalDate.now();
+        LocalDate lastDayOfMonth = today.withDayOfMonth(today.lengthOfMonth());
+        return (int) ChronoUnit.DAYS.between(today, lastDayOfMonth) + 1;
+    }
+
+    /**
+     * expiringBenefit이 있는 카테고리 중 daysLeftInMonth가 7일 이하로 임박한 것들만 remaining 내림차순으로 정렬해 제공한다.
+     */
+    private List<UrgentExpiringBenefitDto> findUrgentExpiringBenefits(List<CategoryAllocationDto> allocations) {
+        return allocations.stream()
+                .filter(allocation -> allocation.expiringBenefit() != null)
+                .filter(allocation -> allocation.expiringBenefit().daysLeftInMonth() <= 7)
+                .map(allocation -> new UrgentExpiringBenefitDto(
+                        allocation.category(),
+                        allocation.expiringBenefit().cardName(),
+                        allocation.expiringBenefit().remaining(),
+                        allocation.expiringBenefit().daysLeftInMonth()))
+                .sorted(Comparator.comparing(UrgentExpiringBenefitDto::remaining).reversed())
+                .toList();
     }
 
     /**
@@ -281,7 +337,7 @@ public class RecommendationService {
             BigDecimal eligibleSpent = resolveEligibleSpent(rule, aggregate, matchedMerchantsCache);
             BigDecimal discount = calculateDiscount(eligibleSpent, rule.getDiscountRate(), rule.getMonthlyCap());
             if (best == null || discount.compareTo(best.discount()) > 0) {
-                best = new BestBenefit(displayName, discount, rule.getMinSpend(), cardTotalSpent);
+                best = new BestBenefit(displayName, discount, rule.getMinSpend(), cardTotalSpent, rule.getMonthlyCap());
             }
         }
         return best;
@@ -490,8 +546,10 @@ public class RecommendationService {
     }
 
     /**
-     * minSpend/cardTotalSpent는 minSpendProgress 응답 구성을 위해 함께 들고 다닌다(할인 계산 자체에는 영향 없음).
+     * minSpend/cardTotalSpent/monthlyCap은 minSpendProgress, expiringBenefit 응답 구성을 위해 함께
+     * 들고 다닌다(할인 계산 자체에는 영향 없음).
      */
-    private record BestBenefit(String cardName, BigDecimal discount, Long minSpend, BigDecimal cardTotalSpent) {
+    private record BestBenefit(String cardName, BigDecimal discount, Long minSpend, BigDecimal cardTotalSpent,
+                                Long monthlyCap) {
     }
 }
