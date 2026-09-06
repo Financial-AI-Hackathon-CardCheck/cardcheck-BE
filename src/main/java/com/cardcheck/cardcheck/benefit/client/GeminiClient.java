@@ -31,13 +31,22 @@ public class GeminiClient {
     private final ObjectMapper objectMapper;
 
     public String complete(String systemPrompt, String userPrompt) {
-        ObjectNode body = buildRequestBody(systemPrompt, userPrompt, null);
+        ObjectNode body = buildRequestBody(systemPrompt, userPrompt, null, true);
+        return callAndExtractText(body);
+    }
+
+    /**
+     * 순수 자연어 문장 응답이 필요할 때 사용한다(예: 요약 문구). responseMimeType을 강제하지 않아,
+     * Gemini가 {"message": "..."} 같은 JSON으로 감싸지 않고 문장 그대로를 반환하게 한다.
+     */
+    public String completePlainText(String systemPrompt, String userPrompt) {
+        ObjectNode body = buildRequestBody(systemPrompt, userPrompt, null, false);
         return callAndExtractText(body);
     }
 
     /** PDF 원본(byte[])을 inline_data로 함께 보내, 텍스트 추출 없이 표/레이아웃까지 그대로 분석시킨다. */
     public String completeWithDocument(String systemPrompt, String userPrompt, byte[] pdfBytes) {
-        ObjectNode body = buildRequestBody(systemPrompt, userPrompt, pdfBytes);
+        ObjectNode body = buildRequestBody(systemPrompt, userPrompt, pdfBytes, true);
         return callAndExtractText(body);
     }
 
@@ -75,7 +84,7 @@ public class GeminiClient {
         return text;
     }
 
-    private ObjectNode buildRequestBody(String systemPrompt, String userPrompt, byte[] pdfBytes) {
+    private ObjectNode buildRequestBody(String systemPrompt, String userPrompt, byte[] pdfBytes, boolean jsonResponse) {
         ObjectNode root = objectMapper.createObjectNode();
 
         ObjectNode systemInstruction = root.putObject("system_instruction");
@@ -96,7 +105,9 @@ public class GeminiClient {
 
         ObjectNode generationConfig = root.putObject("generationConfig");
         generationConfig.put("maxOutputTokens", geminiProperties.maxTokens());
-        generationConfig.put("responseMimeType", "application/json");
+        if (jsonResponse) {
+            generationConfig.put("responseMimeType", "application/json");
+        }
 
         return root;
     }

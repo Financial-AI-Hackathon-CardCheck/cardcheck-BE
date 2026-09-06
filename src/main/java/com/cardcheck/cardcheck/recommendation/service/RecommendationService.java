@@ -374,11 +374,17 @@ public class RecommendationService {
                     이 JSON에 있는 금액, 카테고리명, 카드명을 절대 임의로 바꾸거나 새로 만들어내지 말고
                     있는 그대로 인용해서 2~3문장의 친근한 한국어 설명으로 요약하세요.
                     JSON에 없는 카테고리, 카드명, 금액은 절대 언급하지 마세요.
-                    설명 문장 외의 다른 텍스트(따옴표, 마크다운, JSON 등)는 출력하지 마세요.
+
+                    출력 형식 지침(반드시 지킬 것):
+                    - 응답은 오직 순수한 한국어 문장이어야 합니다.
+                    - {"message": ...}, {"summary": ...} 같은 JSON 객체나 배열로 감싸지 마세요.
+                    - 따옴표, 코드블록 마크다운(```), 중괄호, 키-값 형식을 절대 사용하지 마세요.
+                    - 첫 글자부터 마지막 글자까지 순수한 설명 문장 그 자체만 출력하세요.
                     """;
             String userPrompt = "계산 결과: " + objectMapper.writeValueAsString(buildSummaryPayload(allocations, totalMissedAmount, upgradeRecommendation));
 
-            return geminiClient.complete(systemPrompt, userPrompt);
+            String rawSummary = geminiClient.completePlainText(systemPrompt, userPrompt);
+            return extractPlainSummary(rawSummary);
         } catch (BenefitParsingException e) {
             log.warn("추천 결과 AI 요약 생성 실패, 기본 문구로 대체합니다.", e);
             return defaultSummary(totalMissedAmount);
@@ -386,6 +392,31 @@ public class RecommendationService {
             log.warn("추천 결과 AI 요약 생성 중 예상치 못한 오류, 기본 문구로 대체합니다.", e);
             return defaultSummary(totalMissedAmount);
         }
+    }
+
+    /**
+     * completePlainText로 순수 문장을 요청했지만, 모델이 그래도 {"message": "..."} / {"summary": "..."}
+     * 형태의 JSON으로 감싸서 응답하는 경우에 대비한 방어 로직. JSON이면 message/summary 값만 뽑아내고,
+     * JSON이 아니면(의도한 대로 순수 문장이면) 그대로 반환한다.
+     */
+    private String extractPlainSummary(String rawSummary) {
+        String trimmed = rawSummary.trim();
+        if (!trimmed.startsWith("{")) {
+            return trimmed;
+        }
+        try {
+            var root = objectMapper.readTree(trimmed);
+            var messageNode = root.get("message");
+            if (messageNode == null) {
+                messageNode = root.get("summary");
+            }
+            if (messageNode != null && !messageNode.isNull()) {
+                return messageNode.asString().trim();
+            }
+        } catch (Exception e) {
+            log.warn("AI 요약 응답이 JSON 형태로 보였으나 파싱 실패, 원문 그대로 사용합니다: {}", trimmed, e);
+        }
+        return trimmed;
     }
 
     private String defaultSummary(BigDecimal totalMissedAmount) {
